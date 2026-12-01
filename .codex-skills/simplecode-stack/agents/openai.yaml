@@ -1,0 +1,4 @@
+interface:
+  display_name: "SimpleCode Stack"
+  short_description: "Operate the local SimpleCode agent stack"
+  default_prompt: "Use $simplecode-stack to set up or troubleshoot this SimpleCode environment."

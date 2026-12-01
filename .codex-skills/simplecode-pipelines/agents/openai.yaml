@@ -1,0 +1,4 @@
+interface:
+  display_name: "SimpleCode Pipelines"
+  short_description: "Design safe SimpleCode agent pipelines"
+  default_prompt: "Use $simplecode-pipelines to create a SimpleCode pipeline for my task."
