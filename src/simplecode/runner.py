@@ -4,18 +4,20 @@ from __future__ import annotations
 
 import logging
 import re
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from simplecode.errors import PipelineConfigError
+from simplecode.errors import AgentError, PipelineConfigError
 from simplecode.progress import Heartbeat, ProgressCallback, emit_output, emit_progress
 from simplecode.runtime import CancelCheck, RuntimeConfig, exec_cli, make_cli_session_id
 
 logger = logging.getLogger(__name__)
 
 _PROMPT_PATTERN = re.compile(r"^(\d+)\.md$")
+_CURSOR_SESSION_FILE = ".cursor-session-id"
 
 
 @dataclass
@@ -85,6 +87,7 @@ class AgentRunner:
         self.timeout = timeout
         self.session_id = session_id
         self.cli_session_id = make_cli_session_id(session_id, agent_id, runtime_config.name)
+        self._cursor_session_ready = runtime_config.name != "cursor"
         self.permissions = permissions
         self.model = model
         self.cmd_prefix = tuple(cmd_prefix) if cmd_prefix else ()
@@ -108,6 +111,7 @@ class AgentRunner:
             (lambda stream, chunk: emit_output(progress, stream, chunk)) if progress else None
         )
         self.output_dir.mkdir(parents=True, exist_ok=True)
+        self._ensure_cursor_session()
 
         prompt_files = discover_prompts(prompts_dir)
         logger.info(
@@ -224,7 +228,13 @@ class AgentRunner:
         return "\n".join(parts)
 
     def _call_new(self, prompt: str) -> str:
-        cmd = self.runtime.build_new_cmd(self.cli_session_id, self.permissions, self.model)
+        self._ensure_cursor_session()
+        if self.runtime.name == "cursor":
+            cmd = self.runtime.build_resume_cmd(
+                self.cli_session_id, self.permissions, self.model
+            )
+        else:
+            cmd = self.runtime.build_new_cmd(self.cli_session_id, self.permissions, self.model)
         return exec_cli(
             cmd,
             prompt,
@@ -238,6 +248,7 @@ class AgentRunner:
         )
 
     def _call_resume(self, prompt: str) -> str:
+        self._ensure_cursor_session()
         cmd = self.runtime.build_resume_cmd(self.cli_session_id, self.permissions, self.model)
         return exec_cli(
             cmd,
@@ -250,6 +261,44 @@ class AgentRunner:
             on_output=self._on_output,
             cancel_check=self.cancel_check,
         )
+
+    def _ensure_cursor_session(self) -> None:
+        if self._cursor_session_ready:
+            return
+
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        session_file = self.output_dir / _CURSOR_SESSION_FILE
+        if session_file.exists():
+            session_id = session_file.read_text().strip()
+        else:
+            create_cmd = ["agent", "create-chat"]
+            session_id = exec_cli(
+                create_cmd,
+                "",
+                self._working_dir,
+                input_mode="stdin",
+                timeout=self.timeout,
+                env_extra={**self.command_env, "SIMPLECODE_AGENT": self.agent_id},
+                cmd_prefix=self.cmd_prefix or None,
+                on_output=self._on_output,
+                cancel_check=self.cancel_check,
+            ).strip()
+
+        try:
+            self.cli_session_id = str(uuid.UUID(session_id))
+        except (ValueError, AttributeError):
+            raise AgentError(
+                "cursor",
+                ["agent", "create-chat"],
+                1,
+                "Cursor returned an invalid chat ID",
+            ) from None
+
+        if not session_file.exists():
+            temporary = session_file.with_suffix(".tmp")
+            temporary.write_text(f"{self.cli_session_id}\n")
+            temporary.replace(session_file)
+        self._cursor_session_ready = True
 
     def _write_artifact(self, name: str, content: str) -> Path:
         p = self.output_dir / name
