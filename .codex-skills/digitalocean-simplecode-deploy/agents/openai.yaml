@@ -1,0 +1,4 @@
+interface:
+  display_name: "DigitalOcean SimpleCode Deploy"
+  short_description: "Deploy SimpleCode securely on DigitalOcean"
+  default_prompt: "Use $digitalocean-simplecode-deploy to deploy SimpleCode on DigitalOcean securely and economically."
